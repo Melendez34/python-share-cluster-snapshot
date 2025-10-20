@@ -1,0 +1,162 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Stack para Lambda de compartir snapshots Aurora entre cuentas'
+
+Parameters:
+  TargetAccountId:
+    Type: String
+    Default: '110482411111'
+    Description: ID de la cuenta AWS destino
+  
+  ClusterIdentifier:
+    Type: String
+    Description: Identificador del cluster Aurora
+  
+  KMSKeyId:
+    Type: String
+    Description: ID de la clave KMS que cifra los snapshots
+
+Resources:
+  # Role para la Lambda en cuenta origen
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: AuroraSnapshotShareLambdaRole
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: AuroraSnapshotSharePolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # Permisos RDS
+              - Effect: Allow
+                Action:
+                  - rds:DescribeDBClusterSnapshots
+                  - rds:CopyDBClusterSnapshot
+                  - rds:ModifyDBClusterSnapshotAttribute
+                  - rds:DescribeDBClusters
+                  - rds:ListTagsForResource
+                Resource: '*'
+              
+              # Permisos KMS
+              - Effect: Allow
+                Action:
+                  - kms:GetKeyPolicy
+                  - kms:PutKeyPolicy
+                  - kms:DescribeKey
+                  - kms:CreateGrant
+                  - kms:Decrypt
+                  - kms:Encrypt
+                Resource: !Sub 'arn:aws:kms:${AWS::Region}:${AWS::AccountId}:key/*'
+
+  # Lambda Function
+  SnapshotShareLambda:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: aurora-snapshot-share
+      Runtime: python3.11
+      Handler: index.lambda_handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 900  # 15 minutos
+      MemorySize: 256
+      Environment:
+        Variables:
+          TARGET_ACCOUNT_ID: !Ref TargetAccountId
+          CLUSTER_IDENTIFIER: !Ref ClusterIdentifier
+      Code:
+        ZipFile: |
+          # Aquí iría el código de la Lambda
+          # En producción, súbelo desde S3 o como archivo ZIP
+          pass
+
+  # EventBridge Rule para ejecutar automáticamente (opcional)
+  SnapshotShareSchedule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: aurora-snapshot-share-schedule
+      Description: Ejecuta la Lambda de compartir snapshot diariamente
+      ScheduleExpression: 'cron(0 2 * * ? *)'  # Diariamente a las 2 AM UTC
+      State: ENABLED
+      Targets:
+        - Arn: !GetAtt SnapshotShareLambda.Arn
+          Id: SnapshotShareTarget
+
+  # Permiso para que EventBridge invoque la Lambda
+  PermissionForEventsToInvokeLambda:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref SnapshotShareLambda
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt SnapshotShareSchedule.Arn
+
+  # SNS Topic para notificaciones (opcional)
+  SnapshotShareNotifications:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: aurora-snapshot-share-notifications
+      DisplayName: Notificaciones de compartir snapshots Aurora
+
+Outputs:
+  LambdaFunctionArn:
+    Description: ARN de la función Lambda
+    Value: !GetAtt SnapshotShareLambda.Arn
+  
+  LambdaRoleArn:
+    Description: ARN del role IAM de la Lambda
+    Value: !GetAtt LambdaExecutionRole.Arn
+  
+  SNSTopicArn:
+    Description: ARN del topic SNS para notificaciones
+    Value: !Ref SnapshotShareNotifications
+
+---
+# Política IAM standalone (alternativa al CloudFormation)
+# Nombre: AuroraSnapshotShareLambdaPolicy.json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "RDSSnapshotPermissions",
+      "Effect": "Allow",
+      "Action": [
+        "rds:DescribeDBClusterSnapshots",
+        "rds:CopyDBClusterSnapshot",
+        "rds:ModifyDBClusterSnapshotAttribute",
+        "rds:DescribeDBClusters",
+        "rds:ListTagsForResource"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "KMSKeyPermissions",
+      "Effect": "Allow",
+      "Action": [
+        "kms:GetKeyPolicy",
+        "kms:PutKeyPolicy",
+        "kms:DescribeKey",
+        "kms:CreateGrant",
+        "kms:Decrypt",
+        "kms:Encrypt"
+      ],
+      "Resource": "arn:aws:kms:*:*:key/*"
+    },
+    {
+      "Sid": "CloudWatchLogs",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogGroup",
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ],
+      "Resource": "arn:aws:logs:*:*:*"
+    }
+  ]
+}
